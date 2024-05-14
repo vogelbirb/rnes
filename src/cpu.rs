@@ -73,32 +73,15 @@ impl Cpu {
         match mode {
             AddressingMode::Accumulator => self.acc,
             AddressingMode::Immediate { val } => val,
-            mode @ AddressingMode::ZeroPage { .. } => {
-                self.memory[self.get_data_addr(mode, page_crossing)]
-            }
-
-            mode @ AddressingMode::ZeroPageX { .. } => {
-                self.memory[self.get_data_addr(mode, page_crossing)]
-            }
-            mode @ AddressingMode::ZeroPageY { .. } => {
-                self.memory[self.get_data_addr(mode, page_crossing)]
-            }
-            mode @ AddressingMode::Absolute { .. } => {
-                self.memory[self.get_data_addr(mode, page_crossing)]
-            }
-            mode @ AddressingMode::AbsoluteX { .. } => {
-                self.memory[self.get_data_addr(mode, page_crossing)]
-            }
-            mode @ AddressingMode::AbsoluteY { .. } => {
-                self.memory[self.get_data_addr(mode, page_crossing)]
-            }
-            mode @ AddressingMode::Indirect { .. } => {
-                self.memory[self.get_data_addr(mode, page_crossing)]
-            }
-            mode @ AddressingMode::IndirectX { .. } => {
-                self.memory[self.get_data_addr(mode, page_crossing)]
-            }
-            mode @ AddressingMode::IndirectY { .. } => {
+            AddressingMode::ZeroPage { .. } => self.memory[self.get_data_addr(mode, page_crossing)],
+            AddressingMode::ZeroPageX { .. }
+            | AddressingMode::ZeroPageY { .. }
+            | AddressingMode::Absolute { .. }
+            | AddressingMode::AbsoluteX { .. }
+            | AddressingMode::AbsoluteY { .. }
+            | AddressingMode::Indirect { .. }
+            | AddressingMode::IndirectX { .. }
+            | AddressingMode::IndirectY { .. } => {
                 self.memory[self.get_data_addr(mode, page_crossing)]
             }
             mode => panic!("get_data_addr called on invalid AddressingMode: {mode:?}"),
@@ -197,7 +180,7 @@ impl Cpu {
 
     pub fn lda(&mut self, mode: AddressingMode) {
         config_modes! {
-            mode, pc, &mut self.cycles;
+            mode, pc, self.cycles;
             Immediate(2),
             ZeroPage(3),
             ZeroPageX(4),
@@ -217,7 +200,7 @@ impl Cpu {
 
     pub fn ldx(&mut self, mode: AddressingMode) {
         config_modes! {
-            mode, pc, &mut self.cycles;
+            mode, pc, self.cycles;
             Immediate(2),
             ZeroPage(3),
             ZeroPageY(4),
@@ -230,5 +213,313 @@ impl Cpu {
         self.x = val;
         self.status.set(Status::Z, self.x == 0);
         self.status.set(Status::N, self.x & (1 << 7) != 0);
+    }
+
+    pub fn ldy(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, pc, self.cycles;
+            Immediate(2),
+            ZeroPage(3),
+            ZeroPageX(4),
+            Absolute(4),
+            AbsoluteX(4, true),
+        }
+
+        let val = self.get_data(mode, pc);
+
+        self.y = val;
+        self.status.set(Status::Z, self.y == 0);
+        self.status.set(Status::N, self.y & (1 << 7) != 0);
+    }
+
+    pub fn sta(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, pc, self.cycles;
+            ZeroPage(3),
+            ZeroPageX(4),
+            Absolute(4),
+            AbsoluteX(5),
+            AbsoluteY(5),
+            IndirectX(6),
+            IndirectY(6),
+        }
+
+        let val = self.get_data_addr(mode, pc);
+
+        self.memory[val] = self.acc;
+    }
+
+    pub fn stx(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, pc, self.cycles;
+            ZeroPage(3),
+            ZeroPageY(4),
+            Absolute(4),
+        }
+
+        let val = self.get_data_addr(mode, pc);
+
+        self.memory[val] = self.x;
+    }
+
+    pub fn sty(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, pc, self.cycles;
+            ZeroPage(3),
+            ZeroPageX(4),
+            Absolute(4),
+        }
+
+        let val = self.get_data_addr(mode, pc);
+
+        self.memory[val] = self.y;
+    }
+
+    pub fn tax(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, _pc, self.cycles;
+            Implicit(2),
+        }
+
+        self.x = self.acc;
+
+        self.status.set(Status::Z, self.x == 0);
+        self.status.set(Status::N, self.x & (1 << 7) != 0);
+    }
+
+    pub fn tay(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, _pc, self.cycles;
+            Implicit(2),
+        }
+
+        self.y = self.acc;
+
+        self.status.set(Status::Z, self.y == 0);
+        self.status.set(Status::N, self.y & (1 << 7) != 0);
+    }
+
+    pub fn txa(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, _pc, self.cycles;
+            Implicit(2),
+        }
+
+        self.acc = self.x;
+
+        self.status.set(Status::Z, self.acc == 0);
+        self.status.set(Status::N, self.acc & (1 << 7) != 0);
+    }
+
+    pub fn tya(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, _pc, self.cycles;
+            Implicit(2),
+        }
+
+        self.acc = self.y;
+
+        self.status.set(Status::Z, self.acc == 0);
+        self.status.set(Status::N, self.acc & (1 << 7) != 0);
+    }
+
+    pub fn tsx(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, _pc, self.cycles;
+            Implicit(2),
+        }
+
+        self.x = self.sp;
+
+        self.status.set(Status::Z, self.x == 0);
+        self.status.set(Status::N, self.x & (1 << 7) != 0);
+    }
+
+    pub fn txs(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, _pc, self.cycles;
+            Implicit(2),
+        }
+
+        self.sp = self.x;
+    }
+
+    pub fn pha(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, _pc, self.cycles;
+            Implicit(3),
+        }
+
+        self.memory[self.sp as usize] = self.acc;
+        self.sp = self.sp.wrapping_sub(1);
+    }
+
+    pub fn php(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, _pc, self.cycles;
+            Implicit(3),
+        }
+
+        self.memory[self.sp as usize] = self.status.bits();
+        self.sp = self.sp.wrapping_sub(1);
+    }
+
+    pub fn pla(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, _pc, self.cycles;
+            Implicit(4),
+        }
+
+        self.sp = self.sp.wrapping_add(1);
+        self.acc = self.memory[self.sp as usize];
+
+        self.status.set(Status::Z, self.acc == 0);
+        self.status.set(Status::N, self.acc & (1 << 7) != 0);
+    }
+
+    pub fn plp(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, _pc, self.cycles;
+            Implicit(4),
+        }
+
+        self.sp = self.sp.wrapping_add(1);
+        self.status = Status::from_bits_retain(self.memory[self.sp as usize]);
+    }
+
+    pub fn and(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, pc, self.cycles;
+            Immediate(2),
+            ZeroPage(3),
+            ZeroPageX(4),
+            Absolute(4),
+            AbsoluteX(4, true),
+            AbsoluteY(4, true),
+            IndirectX(6),
+            IndirectY(5, true),
+        }
+
+        let val = self.get_data(mode, pc);
+
+        self.acc &= val;
+
+        self.status.set(Status::Z, self.acc == 0);
+        self.status.set(Status::N, self.acc & (1 << 7) != 0);
+    }
+
+    pub fn eor(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, pc, self.cycles;
+            Immediate(2),
+            ZeroPage(3),
+            ZeroPageX(4),
+            Absolute(4),
+            AbsoluteX(4, true),
+            AbsoluteY(4, true),
+            IndirectX(6),
+            IndirectY(5, true),
+        }
+
+        let val = self.get_data(mode, pc);
+
+        self.acc ^= val;
+
+        self.status.set(Status::Z, self.acc == 0);
+        self.status.set(Status::N, self.acc & (1 << 7) != 0);
+    }
+
+    pub fn ora(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, pc, self.cycles;
+            Immediate(2),
+            ZeroPage(3),
+            ZeroPageX(4),
+            Absolute(4),
+            AbsoluteX(4, true),
+            AbsoluteY(4, true),
+            IndirectX(6),
+            IndirectY(5, true),
+        }
+
+        let val = self.get_data(mode, pc);
+
+        self.acc |= val;
+
+        self.status.set(Status::Z, self.acc == 0);
+        self.status.set(Status::N, self.acc & (1 << 7) != 0);
+    }
+
+    pub fn bit(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, pc, self.cycles;
+            Absolute(4),
+            ZeroPage(3),
+        }
+
+        let val = self.get_data(mode, pc);
+        let result = self.acc & val;
+
+        self.status.set(Status::N, val & (1 << 7) != 0);
+        self.status.set(Status::V, val & (1 << 6) != 0);
+        self.status.set(Status::Z, result == 0);
+    }
+
+    pub fn adc(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, pc, self.cycles;
+            Immediate(2),
+            ZeroPage(3),
+            ZeroPageX(4),
+            Absolute(4),
+            AbsoluteX(4, true),
+            AbsoluteY(4, true),
+            IndirectX(6),
+            IndirectY(5, true),
+        }
+
+        let val = self.get_data(mode, pc);
+
+        // TODO: Replace with carrying_add when it gets stabalized
+        let (s1, c1) = self
+            .acc
+            .overflowing_add(self.status.contains(Status::C) as u8);
+        let (s2, c2) = val.overflowing_add(s1);
+
+        self.status.set(Status::C, c1 | c2);
+        self.status.set(
+            Status::V,
+            // Checks if the signs changed if the sign of the operand and acc were the same
+            ((s2 & 0x80) != (self.acc & 0x80)) && ((s2 & 0x80) != (val & 0x80)),
+        );
+
+        self.acc = s2;
+
+        self.status.set(Status::Z, self.acc == 0);
+        self.status.set(Status::N, self.acc & (1 << 7) != 0);
+    }
+
+    pub fn sbc(&mut self, mode: AddressingMode) {
+        config_modes! {
+            mode, pc, self.cycles;
+            Immediate(2),
+            ZeroPage(3),
+            ZeroPageX(4),
+            Absolute(4),
+            AbsoluteX(4, true),
+            AbsoluteY(4, true),
+            IndirectX(6),
+            IndirectY(5, true),
+        }
+
+        let val = !self.get_data(mode, pc);
+
+        let (s1, c1) = self
+            .acc
+            .overflowing_add(self.status.contains(Status::C) as u8);
+        let (s2, c2) = val.overflowing_add(s1);
+
+        // self.status.
+        todo!()
     }
 }

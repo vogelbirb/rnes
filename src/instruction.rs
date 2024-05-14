@@ -1,9 +1,9 @@
-use crate::Cpu;
-#[allow(unused_imports)]
-use AddressingMode::{
-    Absolute, AbsoluteX, AbsoluteY, Accumulator, Immediate, Implicit, IndirectX, IndirectY,
-    Relative, ZeroPage, ZeroPageX, ZeroPageY,
-};
+// use crate::Cpu;
+// #[allow(unused_imports)]
+// use AddressingMode::{
+//     Absolute, AbsoluteX, AbsoluteY, Accumulator, Immediate, Implicit, IndirectX, IndirectY,
+//     Relative, ZeroPage, ZeroPageX, ZeroPageY,
+// };
 
 /// Specifies several ways memory locations can be addressed by instructions.
 #[derive(Debug)]
@@ -249,23 +249,23 @@ macro_rules! gen_pattern {
 #[macro_export]
 macro_rules! gen_expr {
     (AbsoluteX($page_crossing_var:ident, $cycles_ref:expr, $cycles:expr $(, $page_crossing:expr)?)) => {
-        *$cycles_ref += $cycles;
+        $cycles_ref += $cycles;
         $($page_crossing_var = $page_crossing)?
     };
     (AbsoluteY($page_crossing_var:ident, $cycles_ref:expr, $cycles:expr $(, $page_crossing:expr)?)) => {
-        *$cycles_ref += $cycles;
+        $cycles_ref += $cycles;
         $($page_crossing_var = $page_crossing)?
     };
     (IndirectX($page_crossing_var:ident, $cycles_ref:expr, $cycles:expr $(, $page_crossing:expr)?)) => {
-        *$cycles_ref += $cycles;
+        $cycles_ref += $cycles;
         $($page_crossing_var = $page_crossing)?
     };
     (IndirectY($page_crossing_var:ident, $cycles_ref:expr, $cycles:expr $(, $page_crossing:expr)?)) => {
-        *$cycles_ref += $cycles;
+        $cycles_ref += $cycles;
         $($page_crossing_var = $page_crossing)?
     };
     ($other:ident($page_crossing_var:ident, $cycles_ref:expr, $cycles:expr $(, $page_crossing:expr)? )) => {
-        *$cycles_ref += $cycles;
+        $cycles_ref += $cycles;
     };
 }
 
@@ -285,13 +285,16 @@ macro_rules! config_modes {
 }
 
 impl Instruction {
-    pub fn run(self, cpu: &mut Cpu) {
-        match self {
-            Instruction::LDA(mode) => cpu.lda(mode),
-            Instruction::LDX(mode) => cpu.ldx(mode),
-            _ => unimplemented!(),
-        }
-    }
+    // pub fn run(self, cpu: &mut Cpu) {
+    //     match self {
+    //         Instruction::LDA(mode) => cpu.lda(mode),
+    //         Instruction::LDX(mode) => cpu.ldx(mode),
+    //         Instruction::LDY(mode) => cpu.ldy(mode),
+    //         Instruction::STA(mode) => cpu.sta(mode),
+    //         Instruction::STX(mode) => cpu.stx(mode),
+    //         _ => unimplemented!(),
+    //     }
+    // }
 }
 
 type Mem<'a> = &'a [u8; 0x10000];
