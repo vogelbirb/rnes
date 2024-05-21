@@ -1,30 +1,38 @@
 #![allow(dead_code)]
 
+mod bus;
 mod cpu;
-mod instruction;
-
-use std::time::Instant;
+mod mapper;
 
 pub use cpu::Cpu;
 
-use crate::cpu::Status;
+use crate::mapper::Mapper;
 
 fn main() {
     env_logger::init();
-    let mut cpu = Cpu::startup();
 
-    // Tests for the ADC instruction so I can understand it
-    cpu.adc(instruction::AddressingMode::Immediate { val: 255 });
+    let mut cpu = Cpu::new();
+    let mut bank1 = [0xEA; 0x4000];
+    bank1[0] = 0xA9;
+    bank1[1] = 0xFF;
 
-    println!("cpu.acc = {}", cpu.acc);
-    println!("carry = {}", cpu.status.contains(Status::C));
-    println!("overflow = {}", cpu.status.contains(Status::V));
+    bank1[0x3FFC] = 0;
+    bank1[0x3FFD] = 0x80;
+    match cpu.bus.mapper {
+        Mapper::Nrom(ref mut nrom) => nrom.load_rom(bank1, None),
+    }
 
-    cpu.adc(instruction::AddressingMode::Immediate { val: 125 });
+    cpu.reset();
 
-    println!("cpu.acc = {}", cpu.acc);
-    println!("carry = {}", cpu.status.contains(Status::C));
-    println!("overflow = {}", cpu.status.contains(Status::V));
+    cpu.execute_instruction();
 
-    println!("The result is {:X}{:X}", cpu.status.contains(Status::C) as u8, cpu.acc);
+    println!("PC: ${:X}", cpu.pc);
+    println!("SP: ${:X}", cpu.sp);
+    println!("Acc: ${:X}", cpu.acc);
+    println!("Cycles: {}", cpu.cycles);
+    println!("Status: {:?}", cpu.status);
+    println!();
+    println!("Address Bus: ${:X}", cpu.bus.addr_bus);
+    println!("Data Bus: ${:X}", cpu.bus.data_bus);
+    println!("Control Bus: {:?}", cpu.bus.control_bus);
 }

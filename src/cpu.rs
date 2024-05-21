@@ -1,6 +1,14 @@
+mod instruction;
+
 use bitflags::bitflags;
 
-use crate::{config_modes, instruction::AddressingMode};
+use crate::{
+    bus::Bus,
+    cpu::instruction::{
+        AddressingMode::{self, *},
+        Instruction::{self, *},
+    },
+};
 
 bitflags! {
     #[derive(Debug)]
@@ -24,11 +32,25 @@ bitflags! {
 }
 
 #[derive(Debug)]
+pub enum Cycle {
+    Read,
+    Write,
+}
+
+#[derive(Debug)]
+pub enum Interrupt {
+    Irq,
+    Nmi,
+}
+
+#[derive(Debug)]
 pub struct Cpu {
     /// The amount of cycles ran
     pub cycles: usize,
+    /// Current cycle
+    pub current_cycle: Option<Cycle>,
     /// PC
-    pub program_counter: u16,
+    pub pc: u16,
     /// SP
     pub sp: u8,
     /// A
@@ -39,487 +61,364 @@ pub struct Cpu {
     pub y: u8,
     /// Processor Status (P)
     pub status: Status,
-    /// TODO: Write doc comment
-    pub memory: [u8; 0x10000],
+    /// Used to communicate with the NES's memory map
+    pub bus: Bus,
+    /// Which interrupt is currently pending to be polled
+    pub pending_interrupt: Option<Interrupt>,
+    /// Whether an IRQ interrupt was detected while polling
+    irq_detected: bool,
+    /// Whether an NMI interrupt was detected while polling
+    nmi_detected: bool,
+    // Stores which instruction is currently being processed
+    instruction_reg: Option<Instruction>,
+    // Stores the addressing mode of the current instruction for convinience
+    addr_mode_reg: Option<AddressingMode>,
+    // 6510 Instruction Timing: https://www.nesdev.org/6502_cpu.txt
+    do_pipeline: bool,
 }
 
 impl Cpu {
     // https://www.nesdev.org/wiki/CPU_power_up_state
-    pub fn startup() -> Cpu {
-        let mut status = Status::empty();
-        status.toggle(Status::I);
-
-        // TODO: Actually startup memory correctly, especially when the PPU comes into play
-        let memory = [0; 0x10000];
-
+    /// Create a new instance of the CPU
+    pub fn new() -> Cpu {
         #[allow(unreachable_code)]
         Cpu {
             cycles: 0,
-            program_counter: 0,
-            sp: 0xFD,
+            current_cycle: None,
+            pc: 0,
+            sp: 0,
             acc: 0,
             x: 0,
             y: 0,
-            status,
-            memory,
+            status: Status::empty(),
+            bus: Bus::new(),
+            pending_interrupt: None,
+            irq_detected: false,
+            nmi_detected: false,
+            instruction_reg: None,
+            addr_mode_reg: None,
+            do_pipeline: false,
         }
     }
-    // https://www.nesdev.org/wiki/CPU_power_up_state
-    pub fn reset(self) -> Cpu {
-        todo!()
+
+    // NOTE: Reset does not modify the stack, but does increment the stack pointer
+    // #  address R/W description
+    // --- ------- --- -----------------------------------------------
+    // 1    PC     R  fetch opcode (and discard it - $00 (BRK) is forced into the opcode register instead)
+    // 2    PC     R  read next instruction byte (actually the same as above, since PC increment is suppressed. Also discarded.)
+    // 3  $0100,S  W  push PCH on stack, decrement S
+    // 4  $0100,S  W  push PCL on stack, decrement S
+    //*** At this point, the signal status determines which interrupt vector is used ***
+    // 5  $0100,S  W  push P on stack (with B flag *clear*), decrement S
+    // 6   A       R  fetch PCL (A = FFFE for IRQ, A = FFFA for NMI), set I flag
+    // 7   A       R  fetch PCH (A = FFFF for IRQ, A = FFFB for NMI)
+    pub fn reset(&mut self) {
+        // TODO: Use read and write instead of manually setting bus values
+
+        // Represents the fetching of the opcodes (which are ignored)
+        self.bus.addr_bus = self.pc;
+        self.bus.control_bus = Cycle::Read;
+        for _ in 0..2 {
+            self.start_cycle(); // Cycles 1 and 2
+            self.end_cycle();
+        }
+        self.bus.addr_bus = 0x100;
+        self.bus.control_bus = Cycle::Write;
+        self.start_cycle(); // Cycle 3
+        self.sp = self.sp.wrapping_sub(1);
+        self.end_cycle();
+
+        self.bus.addr_bus = 0x100;
+        self.bus.control_bus = Cycle::Write;
+
+        self.start_cycle(); // Cycle 4
+        self.sp -= 1;
+        self.end_cycle();
+
+        self.start_cycle(); // Cycle 5
+        self.sp -= 1;
+        self.end_cycle();
+
+        // Program Counter Low Byte
+        self.bus.addr_bus = 0xFFFC;
+        self.bus.control_bus = Cycle::Read;
+        self.start_cycle(); // Cycle 6
+        self.pc = self.bus.data_bus as u16;
+        self.end_cycle();
+
+        // Program Counter High Byte
+        self.bus.addr_bus = 0xFFFD;
+        self.bus.control_bus = Cycle::Read;
+        self.start_cycle(); // Cycle 7
+        self.pc += (self.bus.data_bus as u16) << 8;
+        self.end_cycle();
+
+        self.cycles -= 1;
     }
 
-    pub fn get_data(&mut self, mode: AddressingMode, page_crossing: bool) -> u8 {
-        match mode {
-            AddressingMode::Accumulator => self.acc,
-            AddressingMode::Immediate { val } => val,
-            AddressingMode::ZeroPage { .. } => self.memory[self.get_data_addr(mode, page_crossing)],
-            AddressingMode::ZeroPageX { .. }
-            | AddressingMode::ZeroPageY { .. }
-            | AddressingMode::Absolute { .. }
-            | AddressingMode::AbsoluteX { .. }
-            | AddressingMode::AbsoluteY { .. }
-            | AddressingMode::Indirect { .. }
-            | AddressingMode::IndirectX { .. }
-            | AddressingMode::IndirectY { .. } => {
-                self.memory[self.get_data_addr(mode, page_crossing)]
+    /// Fetches the opcode, updating the instruction and addressing mode registers; reads the first operand
+    pub fn fetch_opcode(&mut self) {
+        let opcode: u8;
+
+        opcode = self.read(self.pc);
+        self.pc += 1;
+
+        self.lookup_opcode(opcode);
+        // Stores the address on the address bus
+        self.read(self.pc);
+        self.pc += 1;
+    }
+
+    pub fn read(&mut self, addr: u16) -> u8 {
+        self.bus.control_bus = Cycle::Read;
+        self.bus.addr_bus = addr;
+        self.start_cycle();
+        self.end_cycle();
+        self.do_pipeline = true;
+        self.bus.data_bus
+    }
+
+    pub fn write(&mut self, addr: u16, data: u8) {
+        self.bus.control_bus = Cycle::Write;
+        self.bus.addr_bus = addr;
+        self.bus.data_bus = data;
+        self.start_cycle();
+        self.end_cycle();
+        self.do_pipeline = false;
+    }
+
+    pub fn fetch_data(&mut self) -> u8 {
+        match self.addr_mode_reg.as_ref().unwrap() {
+            Accumulator => self.acc,
+            Immediate => self.bus.data_bus,
+            ZeroPage => self.read(self.bus.data_bus as u16),
+            ZeroPageX => {
+                self.read(self.bus.data_bus as u16);
+                self.read((self.bus.addr_bus as u8).wrapping_add(self.x) as u16)
             }
-            mode => panic!("get_data_addr called on invalid AddressingMode: {mode:?}"),
-        }
-    }
+            ZeroPageY => {
+                self.read(self.bus.data_bus as u16);
+                self.read((self.bus.addr_bus as u8).wrapping_add(self.y) as u16)
+            }
+            Absolute => {
+                let addr_lsb = self.bus.data_bus;
+                self.read(self.pc);
+                self.pc += 1;
+                self.read(u16::from_le_bytes([addr_lsb, self.bus.data_bus]))
+            }
+            AbsoluteX => {
+                let (addr_lsb, carry) = self.bus.data_bus.overflowing_add(self.x);
+                self.read(self.pc);
+                self.pc += 1;
+                let addr_msb = self.bus.data_bus;
 
-    pub fn get_data_addr(&mut self, mode: AddressingMode, page_crossing: bool) -> usize {
-        match mode {
-            AddressingMode::ZeroPage { addr } => addr as usize,
-            AddressingMode::ZeroPageX { addr } => self.x.wrapping_add(addr) as usize,
-            AddressingMode::ZeroPageY { addr } => self.y.wrapping_add(addr) as usize,
-            AddressingMode::Absolute { addr } => addr as usize,
-            AddressingMode::AbsoluteX { addr } => {
-                let result = (addr + self.x as u16) as usize;
-                if page_crossing && result & 0xF0 != addr as usize & 0xF0 {
-                    self.cycles += 1;
+                self.read(u16::from_le_bytes([addr_lsb, addr_msb]));
+                if carry {
+                    self.read(u16::from_le_bytes([addr_lsb, addr_msb.wrapping_add(1)]));
                 }
-                result
+                self.bus.data_bus
             }
-            AddressingMode::AbsoluteY { addr } => {
-                let result = (addr + self.y as u16) as usize;
-                if page_crossing && result & 0xF0 != addr as usize & 0xF0 {
-                    self.cycles += 1;
+            AbsoluteY => {
+                let (addr_lsb, carry) = self.bus.data_bus.overflowing_add(self.y);
+                self.read(self.pc);
+                self.pc += 1;
+                let addr_msb = self.bus.data_bus;
+
+                self.read(u16::from_le_bytes([addr_lsb, addr_msb]));
+                if carry {
+                    self.read(u16::from_le_bytes([addr_lsb, addr_msb.wrapping_add(1)]));
                 }
-                result
+                self.bus.data_bus
             }
-            AddressingMode::Indirect { addr_lsb } => {
-                let addr_lsb = addr_lsb as usize;
-                u16::from_le_bytes(self.memory[addr_lsb..addr_lsb + 1].try_into().unwrap()) as usize
+            IndirectX => {
+                self.read(self.bus.data_bus as u16); // Cycle 3
+                let addr_lsb = self.read((self.bus.addr_bus as u8).wrapping_add(self.x) as u16); // Cycle 4
+                let addr_msb = self.read((self.bus.addr_bus as u8).wrapping_add(1) as u16); // Cycle 5
+                self.read(u16::from_le_bytes([addr_lsb, addr_msb])) // Cycle 6
             }
-            AddressingMode::IndirectX { addr_lsb } => {
-                let addr_lsb = addr_lsb as usize;
-                let addr =
-                    u16::from_le_bytes(self.memory[addr_lsb..addr_lsb + 1].try_into().unwrap())
-                        as usize;
-                let result = addr + self.x as usize;
-                if page_crossing && result & 0xF0 != addr & 0xF0 {
-                    self.cycles += 1;
+            IndirectY => {
+                let (addr_lsb, carry) = self.read(self.bus.data_bus as u16).overflowing_add(self.y); // Cycle 3
+                let addr_msb = self.read((self.bus.addr_bus as u8).wrapping_add(1) as u16); // Cycle 4
+                self.read(u16::from_le_bytes([addr_lsb, addr_msb])); // Cycle 5
+                if carry {
+                    self.read(u16::from_le_bytes([addr_lsb, addr_msb.wrapping_add(1)]));
                 }
-                result
+                self.bus.data_bus
             }
-            AddressingMode::IndirectY { addr_lsb } => {
-                let addr_lsb = addr_lsb as usize;
-                let addr =
-                    u16::from_le_bytes(self.memory[addr_lsb..addr_lsb + 1].try_into().unwrap())
-                        as usize;
-                let result = addr + self.x as usize;
-                if page_crossing && result & 0xF0 != addr & 0xF0 {
-                    self.cycles += 1;
-                }
-                result
+            _ => unimplemented!(),
+        }
+    }
+
+    pub fn write_data(&mut self, data: u8) {
+        match self.addr_mode_reg.as_ref().unwrap() {
+            Accumulator => self.acc = data,
+            ZeroPage => self.write(self.bus.data_bus as u16, data),
+            ZeroPageX => {
+                self.read(self.bus.data_bus as u16);
+                self.write((self.bus.addr_bus as u8).wrapping_add(self.x) as u16, data);
             }
-            mode => panic!("get_data_addr called on invalid AddressingMode: {mode:?}"),
-        }
-    }
-
-    pub fn write_io_regs(&mut self) {
-        // Reads input, etc.
-        // Needs sdl2
-        todo!()
-    }
-
-    /// Writes a byte to memory, mirroring if nesscessary.
-    pub fn write_byte_to_mem(&mut self, byte: u8, index: usize) {
-        self.memory[index] = byte;
-        match index {
-            0x0000..=0x07FF => {
-                self.memory[index + 0x0800] = byte;
-                self.memory[index + 0x1000] = byte;
-                self.memory[index + 0x1800] = byte;
+            ZeroPageY => {
+                self.read(self.bus.data_bus as u16);
+                self.write((self.bus.addr_bus as u8).wrapping_add(self.y) as u16, data);
             }
-            0x2000..=0x2007 => {
-                // Copies to $2008, repeating every 8 bits (1023 times)
-                for i in 0..=1022 {
-                    self.memory[index - 0x2000 + 8 * i];
-                }
+            Absolute => {
+                let addr_lsb = self.bus.data_bus;
+                self.read(self.pc);
+                self.pc += 1;
+                self.read(u16::from_le_bytes([addr_lsb, self.bus.data_bus]));
+                self.write(self.bus.addr_bus, data);
             }
-            _ => {}
+            AbsoluteX => {
+                let (addr_lsb, carry) = self.bus.data_bus.overflowing_add(self.x);
+                self.read(self.pc);
+                self.pc += 1;
+                self.read(u16::from_le_bytes([addr_lsb, self.bus.data_bus]));
+                self.write(
+                    u16::from_le_bytes([addr_lsb, self.bus.data_bus + carry as u8]),
+                    data,
+                );
+            }
+            AbsoluteY => {
+                let (addr_lsb, carry) = self.bus.data_bus.overflowing_add(self.y);
+                self.read(self.pc);
+                self.pc += 1;
+                self.read(u16::from_le_bytes([addr_lsb, self.bus.data_bus]));
+                self.write(
+                    u16::from_le_bytes([addr_lsb, self.bus.data_bus + carry as u8]),
+                    data,
+                );
+            }
+            IndirectX => {
+                self.read(self.bus.data_bus as u16);
+                let addr_lsb = self.read((self.bus.addr_bus as u8).wrapping_add(self.x) as u16); // Cycle 3
+                let addr_msb = self.read((self.bus.addr_bus as u8).wrapping_add(1) as u16); // Cycle 4
+                self.write(u16::from_le_bytes([addr_lsb, addr_msb]), data);
+            }
+            IndirectY => {
+                let (addr_lsb, carry) = self.read(self.bus.data_bus as u16).overflowing_add(self.y);
+                let addr_msb = self.read((self.bus.addr_bus as u8).wrapping_add(1) as u16);
+                self.read(u16::from_le_bytes([addr_lsb, addr_msb]));
+                self.write(
+                    u16::from_le_bytes([addr_lsb, addr_msb.wrapping_add(carry as u8)]),
+                    data,
+                );
+            }
+            _ => unimplemented!(),
         }
     }
-    pub fn write_to_mem(&mut self, bytes: &[u8], index: usize) {
-        for byte in bytes {
-            self.write_byte_to_mem(*byte, index)
-        }
+
+    pub fn execute_instruction(&mut self) {
+        self.fetch_opcode();
+        if let Some(instruction) = &self.instruction_reg {
+            match instruction {
+                NOP => {}
+                LDA => self.lda(),
+                LDX => self.ldx(),
+                LDY => self.ldy(),
+                _ => todo!(),
+            }
+            if self.do_pipeline {
+                self.cycles -= 1;
+            }
+            self.handle_interrupt();
+        };
     }
 
-    pub fn load_bank(&mut self, bank1: &[u8; 16384], bank2: Option<&[u8; 16384]>) {
-        if let Some(bank2) = bank2 {
-            self.write_to_mem(bank1, 0x8000);
-            self.write_to_mem(bank2, 0xC000);
-        } else {
-            self.write_to_mem(bank1, 0x8000);
-            self.write_to_mem(bank1, 0xC000);
-        }
-    }
-
-    pub fn lda(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, pc, self.cycles;
-            Immediate(2),
-            ZeroPage(3),
-            ZeroPageX(4),
-            Absolute(4),
-            AbsoluteX(4, true),
-            AbsoluteY(4, true),
-            IndirectX(6),
-            IndirectY(5, true),
-        }
-
-        let val = self.get_data(mode, pc);
-
-        self.acc = val;
-        self.status.set(Status::Z, self.acc == 0);
-        self.status.set(Status::N, self.acc & (1 << 7) != 0);
-    }
-
-    pub fn ldx(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, pc, self.cycles;
-            Immediate(2),
-            ZeroPage(3),
-            ZeroPageY(4),
-            Absolute(4),
-            AbsoluteY(4, true),
-        }
-
-        let val = self.get_data(mode, pc);
-
-        self.x = val;
-        self.status.set(Status::Z, self.x == 0);
-        self.status.set(Status::N, self.x & (1 << 7) != 0);
-    }
-
-    pub fn ldy(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, pc, self.cycles;
-            Immediate(2),
-            ZeroPage(3),
-            ZeroPageX(4),
-            Absolute(4),
-            AbsoluteX(4, true),
-        }
-
-        let val = self.get_data(mode, pc);
-
-        self.y = val;
-        self.status.set(Status::Z, self.y == 0);
-        self.status.set(Status::N, self.y & (1 << 7) != 0);
-    }
-
-    pub fn sta(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, pc, self.cycles;
-            ZeroPage(3),
-            ZeroPageX(4),
-            Absolute(4),
-            AbsoluteX(5),
-            AbsoluteY(5),
-            IndirectX(6),
-            IndirectY(6),
-        }
-
-        let val = self.get_data_addr(mode, pc);
-
-        self.memory[val] = self.acc;
-    }
-
-    pub fn stx(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, pc, self.cycles;
-            ZeroPage(3),
-            ZeroPageY(4),
-            Absolute(4),
-        }
-
-        let val = self.get_data_addr(mode, pc);
-
-        self.memory[val] = self.x;
-    }
-
-    pub fn sty(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, pc, self.cycles;
-            ZeroPage(3),
-            ZeroPageX(4),
-            Absolute(4),
-        }
-
-        let val = self.get_data_addr(mode, pc);
-
-        self.memory[val] = self.y;
-    }
-
-    pub fn tax(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, _pc, self.cycles;
-            Implicit(2),
-        }
-
-        self.x = self.acc;
-
-        self.status.set(Status::Z, self.x == 0);
-        self.status.set(Status::N, self.x & (1 << 7) != 0);
-    }
-
-    pub fn tay(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, _pc, self.cycles;
-            Implicit(2),
-        }
-
-        self.y = self.acc;
-
-        self.status.set(Status::Z, self.y == 0);
-        self.status.set(Status::N, self.y & (1 << 7) != 0);
-    }
-
-    pub fn txa(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, _pc, self.cycles;
-            Implicit(2),
-        }
-
-        self.acc = self.x;
-
-        self.status.set(Status::Z, self.acc == 0);
-        self.status.set(Status::N, self.acc & (1 << 7) != 0);
-    }
-
-    pub fn tya(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, _pc, self.cycles;
-            Implicit(2),
-        }
-
-        self.acc = self.y;
-
-        self.status.set(Status::Z, self.acc == 0);
-        self.status.set(Status::N, self.acc & (1 << 7) != 0);
-    }
-
-    pub fn tsx(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, _pc, self.cycles;
-            Implicit(2),
-        }
-
-        self.x = self.sp;
-
-        self.status.set(Status::Z, self.x == 0);
-        self.status.set(Status::N, self.x & (1 << 7) != 0);
-    }
-
-    pub fn txs(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, _pc, self.cycles;
-            Implicit(2),
-        }
-
-        self.sp = self.x;
-    }
-
-    pub fn pha(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, _pc, self.cycles;
-            Implicit(3),
-        }
-
-        self.memory[self.sp as usize] = self.acc;
+    /// Push a value to stack and decrement the stack pointer
+    fn push_stack(&mut self, val: u8) {
+        self.bus.addr_bus = self.sp as u16;
+        self.bus.data_bus = val;
+        self.bus.control_bus = Cycle::Write;
         self.sp = self.sp.wrapping_sub(1);
     }
 
-    pub fn php(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, _pc, self.cycles;
-            Implicit(3),
-        }
-
-        self.memory[self.sp as usize] = self.status.bits();
-        self.sp = self.sp.wrapping_sub(1);
-    }
-
-    pub fn pla(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, _pc, self.cycles;
-            Implicit(4),
-        }
-
+    /// Increments the stack pointer and returns the value pulled out
+    fn pull_stack(&mut self) -> u8 {
         self.sp = self.sp.wrapping_add(1);
-        self.acc = self.memory[self.sp as usize];
-
-        self.status.set(Status::Z, self.acc == 0);
-        self.status.set(Status::N, self.acc & (1 << 7) != 0);
+        self.bus.addr_bus = (self.sp - 1) as u16;
+        self.bus.control_bus = Cycle::Read;
+        self.bus.data_bus
     }
 
-    pub fn plp(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, _pc, self.cycles;
-            Implicit(4),
+    fn start_cycle(&mut self) {
+        self.bus.request_raw();
+    }
+
+    fn poll_interrupt(&mut self) {
+        match self.pending_interrupt {
+            Some(Interrupt::Irq) => {
+                if self.status.contains(Status::I) {
+                    self.irq_detected = true;
+                    self.pending_interrupt = None;
+                }
+            }
+            Some(Interrupt::Nmi) => {
+                if self.nmi_detected {
+                    // An NMI interrupt shadows an IRQ interrupt
+                    self.irq_detected = false;
+                    self.nmi_detected = false;
+                } else {
+                    self.nmi_detected = true;
+                }
+            }
+            None => {}
+        }
+        self.pending_interrupt = None;
+    }
+
+    /// Handles NMI and IRQ interrupts
+    fn handle_interrupt(&mut self) {
+        // TODO: Make this an actual instruction, not a function. Don't forget hijacking
+        // And don't forget pipelining
+    }
+
+    /// Current behavior: checks for interupts, then increases internal total cycle count. \
+    ///       `poll_interrupts` should be set for every instruction except for a [select few branching instructions.](https://www.nesdev.org/wiki/CPU_interrupts#Branch_instructions_and_interrupts) \
+    fn end_cycle_raw(&mut self, poll_interrupts: bool) {
+        if poll_interrupts {
+            self.poll_interrupt();
         }
 
-        self.sp = self.sp.wrapping_add(1);
-        self.status = Status::from_bits_retain(self.memory[self.sp as usize]);
+        // Todo: CPU clock logic
+        self.cycles += 1
     }
 
-    pub fn and(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, pc, self.cycles;
-            Immediate(2),
-            ZeroPage(3),
-            ZeroPageX(4),
-            Absolute(4),
-            AbsoluteX(4, true),
-            AbsoluteY(4, true),
-            IndirectX(6),
-            IndirectY(5, true),
-        }
-
-        let val = self.get_data(mode, pc);
-
-        self.acc &= val;
-
-        self.status.set(Status::Z, self.acc == 0);
-        self.status.set(Status::N, self.acc & (1 << 7) != 0);
+    /// Shortcut to `end_cycle_raw(true)`
+    fn end_cycle(&mut self) {
+        self.end_cycle_raw(true);
     }
 
-    pub fn eor(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, pc, self.cycles;
-            Immediate(2),
-            ZeroPage(3),
-            ZeroPageX(4),
-            Absolute(4),
-            AbsoluteX(4, true),
-            AbsoluteY(4, true),
-            IndirectX(6),
-            IndirectY(5, true),
-        }
+    // pub fn adc(&mut self, mode: AddressingMode) {
+    //     config_modes! {
+    //         mode, pc, self.cycles;
+    //         Immediate(2),
+    //         ZeroPage(3),
+    //         ZeroPageX(4),
+    //         Absolute(4),
+    //         AbsoluteX(4, true),
+    //         AbsoluteY(4, true),
+    //         IndirectX(6),
+    //         IndirectY(5, true),
+    //     }
 
-        let val = self.get_data(mode, pc);
+    //     let val = self.get_data(mode, pc);
 
-        self.acc ^= val;
+    //     // TODO: Replace with carrying_add when it gets stabalized
+    //     let (s1, c1) = self
+    //         .acc
+    //         .overflowing_add(self.status.contains(Status::C) as u8);
+    //     let (s2, c2) = val.overflowing_add(s1);
 
-        self.status.set(Status::Z, self.acc == 0);
-        self.status.set(Status::N, self.acc & (1 << 7) != 0);
-    }
+    //     self.status.set(Status::C, c1 | c2);
+    //     self.status.set(
+    //         Status::V,
+    //         // Checks if the signs changed if the sign of the operand and acc were the same
+    //         ((s2 & 0x80) != (self.acc & 0x80)) && ((s2 & 0x80) != (val & 0x80)),
+    //     );
 
-    pub fn ora(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, pc, self.cycles;
-            Immediate(2),
-            ZeroPage(3),
-            ZeroPageX(4),
-            Absolute(4),
-            AbsoluteX(4, true),
-            AbsoluteY(4, true),
-            IndirectX(6),
-            IndirectY(5, true),
-        }
+    //     self.acc = s2;
 
-        let val = self.get_data(mode, pc);
-
-        self.acc |= val;
-
-        self.status.set(Status::Z, self.acc == 0);
-        self.status.set(Status::N, self.acc & (1 << 7) != 0);
-    }
-
-    pub fn bit(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, pc, self.cycles;
-            Absolute(4),
-            ZeroPage(3),
-        }
-
-        let val = self.get_data(mode, pc);
-        let result = self.acc & val;
-
-        self.status.set(Status::N, val & (1 << 7) != 0);
-        self.status.set(Status::V, val & (1 << 6) != 0);
-        self.status.set(Status::Z, result == 0);
-    }
-
-    pub fn adc(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, pc, self.cycles;
-            Immediate(2),
-            ZeroPage(3),
-            ZeroPageX(4),
-            Absolute(4),
-            AbsoluteX(4, true),
-            AbsoluteY(4, true),
-            IndirectX(6),
-            IndirectY(5, true),
-        }
-
-        let val = self.get_data(mode, pc);
-
-        // TODO: Replace with carrying_add when it gets stabalized
-        let (s1, c1) = self
-            .acc
-            .overflowing_add(self.status.contains(Status::C) as u8);
-        let (s2, c2) = val.overflowing_add(s1);
-
-        self.status.set(Status::C, c1 | c2);
-        self.status.set(
-            Status::V,
-            // Checks if the signs changed if the sign of the operand and acc were the same
-            ((s2 & 0x80) != (self.acc & 0x80)) && ((s2 & 0x80) != (val & 0x80)),
-        );
-
-        self.acc = s2;
-
-        self.status.set(Status::Z, self.acc == 0);
-        self.status.set(Status::N, self.acc & (1 << 7) != 0);
-    }
-
-    pub fn sbc(&mut self, mode: AddressingMode) {
-        config_modes! {
-            mode, pc, self.cycles;
-            Immediate(2),
-            ZeroPage(3),
-            ZeroPageX(4),
-            Absolute(4),
-            AbsoluteX(4, true),
-            AbsoluteY(4, true),
-            IndirectX(6),
-            IndirectY(5, true),
-        }
-
-        let val = !self.get_data(mode, pc);
-
-        let (s1, c1) = self
-            .acc
-            .overflowing_add(self.status.contains(Status::C) as u8);
-        let (s2, c2) = val.overflowing_add(s1);
-
-        // self.status.
-        todo!()
-    }
+    //     self.status.set(Status::Z, self.acc == 0);
+    //     self.status.set(Status::N, self.acc & (1 << 7) != 0);
+    // }
 }
