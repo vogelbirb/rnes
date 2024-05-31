@@ -3,36 +3,41 @@
 mod bus;
 mod cpu;
 mod mapper;
+mod utils;
 
 pub use cpu::Cpu;
 
 use crate::mapper::Mapper;
+use anyhow::{bail, Context, Result};
+use std::{env, fs};
 
-fn main() {
+fn main() -> Result<()> {
     env_logger::init();
+    let args: Vec<String> = env::args().into_iter().collect();
+
+    let Some(rom_dir) = args.get(1) else {
+        bail!("No ROM specified")
+    };
 
     let mut cpu = Cpu::new();
-    let mut bank1 = [0xEA; 0x4000];
-    bank1[0] = 0xA9;
-    bank1[1] = 0xFF;
+    let bank1 = {
+        let mut file_contents = fs::read(rom_dir).context("Failed to read ROM")?;
+        file_contents.resize(16384, 0);
+        file_contents.try_into().unwrap()
+    };
 
-    bank1[0x3FFC] = 0;
-    bank1[0x3FFD] = 0x80;
     match cpu.bus.mapper {
         Mapper::Nrom(ref mut nrom) => nrom.load_rom(bank1, None),
     }
+    
+    println!();
 
     cpu.reset();
 
     cpu.execute_instruction();
+    cpu.execute_instruction();
 
-    println!("PC: ${:X}", cpu.pc);
-    println!("SP: ${:X}", cpu.sp);
-    println!("Acc: ${:X}", cpu.acc);
-    println!("Cycles: {}", cpu.cycles);
-    println!("Status: {:?}", cpu.status);
     println!();
-    println!("Address Bus: ${:X}", cpu.bus.addr_bus);
-    println!("Data Bus: ${:X}", cpu.bus.data_bus);
-    println!("Control Bus: {:?}", cpu.bus.control_bus);
+    
+    Ok(())
 }

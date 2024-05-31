@@ -33,7 +33,7 @@ pub enum AddressingMode {
 }
 
 #[allow(clippy::upper_case_acronyms)]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Instruction {
     //===========================
     // Load/Store Operations
@@ -197,7 +197,7 @@ pub enum Instruction {
 
 impl Cpu {
     #[rustfmt::skip]
-    const INSTRUCTIONS: [(u8, Instruction, AddressingMode); 240] =
+    const INSTRUCTIONS: [(u8, Instruction, AddressingMode); 256] =
     [
         (0x00, BRK, Implicit), (0x01, ORA, IndirectX), (0x02, XXX, Implicit), (0x03, XXX, Implicit), (0x04, XXX, Implicit), (0x05, ORA, ZeroPage), (0x06, ASL, ZeroPage), (0x07, XXX, Implicit), (0x08, PHP, Implicit), (0x09, ORA, Immediate), (0x0A, ASL, Accumulator), (0x0B, XXX, Implicit), (0x0C, XXX, Implicit), (0x0D, ORA, Absolute), (0x0E, ASL, Absolute), (0x0F, XXX, Implicit),
         (0x10, BPL, Relative), (0x11, ORA, IndirectY), (0x12, XXX, Implicit), (0x13, XXX, Implicit), (0x14, XXX, Implicit), (0x15, ORA, ZeroPageX), (0x16, ASL, ZeroPageX), (0x17, XXX, Implicit), (0x18, CLC, Implicit), (0x19, ORA, AbsoluteY), (0x1A, XXX, Implicit), (0x1B, XXX, Implicit), (0x1C, XXX, Implicit), (0x1D, XXX, AbsoluteX), (0x1E, ASL, AbsoluteX), (0x1F, XXX, Implicit),
@@ -213,6 +213,7 @@ impl Cpu {
         (0xB0, BCS, Relative), (0xB1, LDA, IndirectY), (0xB2, XXX, Implicit), (0xB3, XXX, Implicit), (0xB4, LDY, ZeroPageX), (0xB5, LDA, ZeroPageX), (0xB6, LDX, ZeroPageY), (0xB7, XXX, Implicit), (0xB8, CLV, Implicit), (0xB9, LDA, AbsoluteY), (0xBA, TSX, Implicit), (0xBB, XXX, Implicit), (0xBC, LDY, AbsoluteX), (0xBD, LDA, AbsoluteX), (0xBE, LDX, AbsoluteY), (0xBF, XXX, Implicit),
         (0xC0, CPY, Immediate), (0xC1, CMP, IndirectX), (0xC2, XXX, Implicit), (0xC3, XXX, Implicit), (0xC4, CPY, ZeroPage), (0xC5, CMP, ZeroPage), (0xC6, DEC, ZeroPage), (0xC7, XXX, Implicit), (0xC8, INY, Implicit), (0xC9, CMP, Immediate), (0xCA, DEX, Implicit), (0xCB, XXX, Implicit), (0xCC, CPY, Absolute), (0xCD, CMP, Absolute), (0xCE, DEC, Absolute), (0xCF, XXX, Implicit),
         (0xD0, BNE, Relative), (0xD1, CMP, IndirectY), (0xD2, XXX, Implicit), (0xD3, XXX, Implicit), (0xD4, XXX, Implicit), (0xD5, CMP, ZeroPageX), (0xD6, DEC, ZeroPageX), (0xD7, XXX, Implicit), (0xD8, CLD, Implicit), (0xD9, CMP, AbsoluteY), (0xDA, XXX, Implicit), (0xDB, XXX, Implicit), (0xDC, XXX, Implicit), (0xDD, CMP, AbsoluteX), (0xDF, DEC, AbsoluteX), (0xDF, XXX, Implicit),
+        (0xE0, CPX, Immediate), (0xE1, SBC, IndirectX), (0xE2, XXX, Implicit), (0xE3, XXX, Implicit), (0xE4, CPX, ZeroPage), (0xE5, SBC, ZeroPage), (0xE6, INC, ZeroPage), (0xE7, XXX, Implicit), (0xE8, INX, Implicit), (0xE9, SBC, Immediate), (0xEA, NOP, Implicit), (0xEB, XXX, Implicit), (0xEC, CPX, Absolute), (0xED, SBC, Absolute), (0xEE, INC, Absolute), (0xEF, XXX, Implicit),
         (0xF0, BEQ, Relative), (0xF1, SBC, IndirectY), (0xF2, XXX, Implicit), (0xF3, XXX, Implicit), (0xF4, XXX, Implicit), (0xF5, SBC, ZeroPageX), (0xF6, INC, ZeroPageX), (0xF7, XXX, Implicit), (0xF8, SED, Implicit), (0xF9, SBC, AbsoluteY), (0xFA, XXX, Implicit), (0xFB, XXX, Implicit), (0xFC, XXX, Implicit), (0xFD, SBC, AbsoluteX), (0xFE, INC, AbsoluteX), (0xFF, XXX, Implicit),
     ];
     pub fn lookup_opcode(&mut self, opcode: u8) {
@@ -242,5 +243,57 @@ impl Cpu {
     pub(super) fn ldy(&mut self) {
         self.y = self.fetch_data();
         self.set_zn(self.y);
+    }
+    pub(super) fn sta(&mut self) {
+        self.write_data(self.acc);
+    }
+
+    pub(super) fn stx(&mut self) {
+        self.write_data(self.x);
+    }
+
+    pub(super) fn sty(&mut self) {
+        self.write_data(self.y);
+    }
+
+    pub(super) fn tax(&mut self) {
+        self.x = self.acc;
+        self.set_zn(self.x);
+    }
+
+    pub(super) fn tay(&mut self) {
+        self.y = self.acc;
+        self.set_zn(self.y);
+    }
+
+    pub(super) fn txa(&mut self) {
+        self.acc = self.x;
+        self.set_zn(self.acc);
+    }
+
+    pub(super) fn tya(&mut self) {
+        self.acc = self.y;
+        self.set_zn(self.acc);
+    }
+
+    pub(super) fn tsx(&mut self) {
+        self.x = self.sp;
+        self.set_zn(self.x);
+    }
+
+    pub(super) fn txs(&mut self) {
+        self.sp = self.x;
+    }
+
+    pub(super) fn pha(&mut self) {
+        todo!()
+    }
+
+    pub(super) fn brk(&mut self) {
+        self.execute_interrupt();
+    }
+
+    pub(super) fn rti(&mut self) {
+        self.pull_stack();
     }
 }
